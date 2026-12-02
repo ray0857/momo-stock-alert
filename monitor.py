@@ -25,10 +25,20 @@ def telegram_send(message: str) -> None:
         data={"chat_id": chat_id, "text": message, "disable_web_page_preview": False},
         timeout=TIMEOUT,
     )
-    response.raise_for_status()
-    payload = response.json()
-    if not payload.get("ok"):
-        raise RuntimeError(f"Telegram API error: {payload}")
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {"description": response.text[:500]}
+    if response.status_code >= 400 or not payload.get("ok"):
+        # Never print the token or the full request URL in Actions logs.
+        description = str(payload.get("description", "Unknown Telegram API error"))
+        error_code = payload.get("error_code", response.status_code)
+        raise RuntimeError(
+            f"Telegram API rejected the message (HTTP {response.status_code}, "
+            f"code {error_code}): {description}. "
+            "Check TELEGRAM_BOT_TOKEN in GitHub Secrets and make sure you pressed "
+            "Start in your bot chat; verify TELEGRAM_CHAT_ID."
+        )
 
 def fetch_stock_status() -> tuple[str, str]:
     headers = {
@@ -42,7 +52,6 @@ def fetch_stock_status() -> tuple[str, str]:
     if PRODUCT_ID not in html or ("PlayStation" not in html and "PS5" not in html):
         raise RuntimeError("Downloaded page does not look like the expected momo product page")
 
-    # Remove scripts/styles for visible text checks; retain raw HTML for structured flags.
     visible = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", html, flags=re.I | re.S)
     visible = re.sub(r"<[^>]+>", " ", visible)
     visible = re.sub(r"\s+", " ", unescape(visible)).strip()
@@ -55,13 +64,11 @@ def fetch_stock_status() -> tuple[str, str]:
         if re.search(pattern, visible, re.I):
             return "OUT_OF_STOCK", f"頁面出現缺貨文字：{pattern}"
 
-    # Only call it available when a buy action is present in the returned product page.
     in_patterns = [r"加入購物車", r"立即購買", r"立即結帳"]
     for pattern in in_patterns:
         if re.search(pattern, visible, re.I):
             return "IN_STOCK", f"頁面出現購買按鈕文字：{pattern}"
 
-    # Some momo page versions expose explicit inventory/sale flags in embedded JSON.
     structured_patterns = [
         r'"(?:isInStock|inStock|canBuy|isSale)"\s*:\s*true',
         r'"(?:stockStatus|saleStatus)"\s*:\s*"(?:Y|1|ON|AVAILABLE|IN_STOCK)"',
@@ -99,7 +106,6 @@ def main() -> int:
     print(f"Previous: {previous}; Current: {current}; Detail: {detail}")
 
     if current == "UNKNOWN":
-        # Do not overwrite a known state when momo changes its page structure.
         raise RuntimeError(detail)
 
     if current == "IN_STOCK" and previous != "IN_STOCK":
